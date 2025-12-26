@@ -15,11 +15,21 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// 동시 요청 시 중복 refresh 방지
+let refreshing: Promise<string> | null = null;
+
 // 응답 인터셉터: 401 → refresh → 재요청
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
-    const original = error.config;
+    const original = error.config as
+      | (import("axios").InternalAxiosRequestConfig & { _retry?: boolean })
+      | undefined;
+
+    // config가 없으면 에러 반환
+    if (!original) {
+      return Promise.reject(error);
+    }
 
     // 🔥 refresh 요청 자체는 가로채지 않는다
     if (original.url === "/auth/refresh") {
@@ -30,9 +40,17 @@ api.interceptors.response.use(
       original._retry = true;
 
       try {
-        const res = await api.post("/auth/refresh");
-        const newToken = res.data.accessToken;
+        // 🔥 동시 요청 시 하나의 refresh만 실행
+        if (!refreshing) {
+          refreshing = api
+            .post("/auth/refresh")
+            .then((r) => r.data.accessToken as string)
+            .finally(() => {
+              refreshing = null;
+            });
+        }
 
+        const newToken = await refreshing;
         useAuthStore.getState().setAccessToken(newToken);
         original.headers.Authorization = `Bearer ${newToken}`;
         return api(original);
